@@ -1,0 +1,42 @@
+#!/bin/sh
+# Lanza un juego en 3D para verlo en el iPhone con las gafas:
+#   Steam (Propiedades > General > Opciones de lanzamiento):  /home/USUARIO/.local/bin/iphone3d-run %command%
+#   Terminal:                                                 iphone3d-run ./juego
+# Lo abre en una pantalla virtual de 3840x1080 a 120 Hz con gamescope: no hacen falta las gafas en el PC.
+#
+# Variables (delante de la orden):
+#   IPHONE3D_GAMESCOPE=0         sin gamescope
+#   IPHONE3D_GAMESCOPE="..."     otras opciones de gamescope
+#   IPHONE3D_OCULTO=1            gamescope sin ventana en el PC (necesita gamescope 3.14+ y jugar con mando)
+#   STEREO3D_MODE=hybrid ...     las mismas de stereo3d; usa los mismos perfiles (~/.config/stereo3d)
+# Para grabar o emitir a la vez no hace falta nada más: Ctrl+Mayús+B, o el botón de la app.
+if [ $# -eq 0 ]; then
+    echo "uso: iphone3d-run <programa> [args...]   (en Steam: iphone3d-run %command%)" >&2
+    exit 1
+fi
+HERE="$(cd "$(dirname "$0")" && pwd)"
+
+if [ "$1" != "--dentro" ]; then
+    "$HERE/iphone3dstreamd" status >/dev/null 2>&1 || systemctl --user start iphone3dstreamd.service 2>/dev/null ||
+        nohup "$HERE/iphone3dstreamd" >"${XDG_RUNTIME_DIR:-/tmp}/iphone3dstreamd.log" 2>&1 &
+    # Si ya estamos dentro de un gamescope (lo has puesto tú en la orden), no se abre otro
+    if [ -z "$GAMESCOPE_WAYLAND_DISPLAY" ] && [ "${IPHONE3D_GAMESCOPE:-}" != 0 ]; then
+        if command -v gamescope >/dev/null 2>&1; then
+            ARGS="${IPHONE3D_GAMESCOPE:--W 3840 -H 1080 -w 3840 -h 1080 -r 120 -f}"
+            [ "${IPHONE3D_OCULTO:-0}" = 1 ] && ARGS="--backend headless $ARGS"
+            # shellcheck disable=SC2086
+            exec gamescope $ARGS -- "$HERE/iphone3d-run" --dentro "$@"
+        fi
+        echo "iphone3d-run: no está gamescope (sudo apt install gamescope): muchos juegos irán a 30 fps por ojo" >&2
+    fi
+else
+    shift
+fi
+
+# La capa se activa sólo aquí dentro: gamescope también usa Vulkan y no la debe cargar
+export ENABLE_IPHONE3D=1
+export DISABLE_STEREO3D=1          # la capa normal de stereo3d, por si la orden la activa también
+: "${STEREO3D_OUTPUT:=full}"
+: "${DXVK_CONFIG:=dxgi.syncInterval=0;d3d9.presentInterval=0;dxgi.maxFrameRate=0;d3d9.maxFrameRate=0}"
+export STEREO3D_OUTPUT DXVK_CONFIG
+exec "$@"

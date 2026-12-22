@@ -1,0 +1,28 @@
+# ~/.config/iphone3d/iphone3d.conf  (se relee cada vez que se conecta el iPhone)
+# Sólo afecta a lo que ves en el iPhone. La grabación y el directo llevan lo suyo en
+# ~/.config/gamestream/gamestream.conf
+
+# Tasa máxima en kbps si en la app está en "Automática"
+bitrate = 60000
+# Si la Wi-Fi se atasca, baja la tasa y la vuelve a subir después
+adaptive = yes
+
+# p1 (menos latencia) ... p7 (más calidad). Si grabas a la vez en 4K y pierdes fotogramas, prueba p3 o p2:
+# los dos vídeos comparten el chip NVENC. Lo que tarda cada fotograma sale en
+#   journalctl --user -fu iphone3dstreamd
+preset = p4
+# Análisis previo a un cuarto de resolución: reparte mejor los bits
+two_pass = yes
+# Más bits a las zonas lisas y oscuras, donde más se ven los defectos
+aq = yes
+
+# auto = lo que suena por la salida predeterminada; none = sin audio; o el nombre de una
+# fuente de "pactl list short sources"
+audio = auto
+
+# Mando conectado al iPhone -> mando virtual de Xbox 360 en el PC
+gamepad = yes
+
+port = 48900
+# Por defecto sólo se admiten equipos de la red de casa. Otras IP (p. ej. Tailscale):
+# allow = 100.64.0.7

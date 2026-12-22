@@ -1,0 +1,11 @@
+[Unit]
+Description=iphone3d - juegos 3D del PC en el iPhone (Rokid Air) con NVENC
+After=pipewire-pulse.service pulseaudio.service
+
+[Service]
+ExecStart=@BIN@/iphone3dstreamd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

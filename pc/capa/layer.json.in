@@ -1,0 +1,18 @@
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "@NAME@",
+    "type": "GLOBAL",
+    "library_path": "@LIB@",
+    "api_version": "1.3.275",
+    "implementation_version": "1",
+    "description": "stereo3d + envio de los pares estereo al iPhone (iphone3dstreamd)",
+    "functions": {
+      "vkGetInstanceProcAddr": "stereo3d_GetInstanceProcAddr",
+      "vkGetDeviceProcAddr": "stereo3d_GetDeviceProcAddr",
+      "vkNegotiateLoaderLayerInterfaceVersion": "stereo3d_NegotiateLoaderLayerInterfaceVersion"
+    },
+    "enable_environment": { "ENABLE_IPHONE3D": "1" },
+    "disable_environment": { "DISABLE_IPHONE3D": "1" }
+  }
+}

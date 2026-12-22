@@ -1,0 +1,373 @@
+diff -ru a/src/config.cpp b/src/config.cpp
+--- a/src/config.cpp	2026-12-22 08:01:54.414221626 +0100
++++ b/src/config.cpp	2026-12-22 17:55:12.493954079 +0100
+@@ -25,6 +25,10 @@
+ static std::mutex g_logMutex;
+ 
+ Config& Cfg() { return g_cfg; }
++float ZoomNow() {
++  if (!g_cfg.hideEdges || !g_cfg.stereo) return g_cfg.zoom;
++  return g_cfg.zoom / (1.0f - std::min(std::max(g_cfg.separation, 0.0f), 0.25f));
++}
+ float HudFactor() {
+   if (g_cfg.hudDepth <= 0.0f) return 0.0f;
+   return 1.0f - g_cfg.convergence / g_cfg.hudDepth;
+@@ -74,6 +78,7 @@
+   else if (!strcmp(key, "swap_eyes") && ParseBool(val, b)) g_cfg.swapEyes = b;
+   else if (!strcmp(key, "stereo") && ParseBool(val, b)) g_cfg.stereo = b;
+   else if (!strcmp(key, "zoom") && ParseFloat(val, f)) g_cfg.zoom = f;
++  else if (!strcmp(key, "hide_edges") && ParseBool(val, b)) g_cfg.hideEdges = b;
+   else if (!strcmp(key, "hud_depth") && ParseFloat(val, f)) g_cfg.hudDepth = f;
+   else if (!strcmp(key, "auto_switch") && ParseBool(val, b)) g_cfg.autoSwitch = b;
+   else if (!strcmp(key, "fps_limit") && ParseFloat(val, f)) g_cfg.fpsLimit = f;
+@@ -230,7 +235,7 @@
+ 
+ static void LoadEnv() {
+   // STEREO3D_<KEY>=value for any config key, e.g. STEREO3D_MODE=alternate STEREO3D_SEPARATION=0.03
+-  static const char* kKeys[] = {"separation", "convergence", "swap_eyes", "stereo", "zoom", "hud_depth",
++  static const char* kKeys[] = {"separation", "convergence", "swap_eyes", "stereo", "zoom", "hide_edges", "hud_depth",
+                                 "auto_switch", "fps_limit", "game_sync", "own_window", "mode", "crop",
+                                 "hide_extensions", "patch_shaders", "log_level", "hotkeys", "output", "sbs",
+                                 "half_width", "present_images", "test_pattern", "input", "skip_repeats", "shift_shadows", "hide_mesh_shaders", "record_width",
+@@ -333,6 +338,7 @@
+   if (g_cfg.replayAnyQueue) fprintf(f, "replay_queue = busiest\n");
+   if (g_cfg.hudSync) fprintf(f, "hud_sync = 1\n");
+   if (g_cfg.hudFlat) fprintf(f, "hud_flat = 1\n");
++  if (!g_cfg.hideEdges) fprintf(f, "hide_edges = 0\n");
+   if (g_cfg.occlusionVisible) fprintf(f, "occlusion_queries = visible\n");
+   if (g_cfg.secFrames) fprintf(f, "secondary_frames = submit\n");
+   if (g_cfg.replayUploadsFallback) fprintf(f, "replay_uploads = fallback\n");
+@@ -433,6 +439,21 @@
+   return ConfigDir();
+ }
+ 
++std::atomic<bool> g_edgesToggle{false};
++// iphone3d: 3D adjustments asked for from the iPhone: the same hotkeys, held for a while
++// 1/2 separation -/+  3/4 convergence -/+  5/6 HUD closer/farther  7 swap eyes  8 3D on/off  9 save  10 hide the empty edges on/off
++const int kRemoteMap[] = {-1, kF3, kF4, kF5, kF6, kF1, kF2, kF7, kF8, kF9};
++constexpr int kRemoteCount = int(sizeof kRemoteMap / sizeof *kRemoteMap);
++std::atomic<uint64_t> g_remoteUntil[kRemoteCount];   // steady clock, ms (0 = up)
++static uint64_t SteadyMs() {
++  return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
++                      std::chrono::steady_clock::now().time_since_epoch()).count());
++}
++void RemoteKey(uint32_t key, uint32_t holdMs) {
++  if (key == 10) g_edgesToggle = true;
++  if (key > 0 && key < uint32_t(kRemoteCount)) g_remoteUntil[key] = SteadyMs() + std::min<uint32_t>(holdMs, 1000);
++}
++
+ bool PollControls() {
+   bool changed = false;
+   using clk = std::chrono::steady_clock;
+@@ -452,16 +473,35 @@
+     }
+   }
+ 
+-  if (!g_cfg.hotkeys || !InitX11()) return changed;
++  if (g_edgesToggle.exchange(false)) {
++    g_cfg.hideEdges = !g_cfg.hideEdges;
++    changed = true;
++    Log(1, "hide_edges=%d (zoom %.3f)", g_cfg.hideEdges, ZoomNow());
++  }
++  const bool x11 = g_cfg.hotkeys && InitX11();
++  bool remote[kCount] = {}, anyRemote = false;
++  static bool hadRemote = false;
++  for (int i = 1; i < kRemoteCount; ++i) {
++    uint64_t until = g_remoteUntil[i];
++    if (!until) continue;
++    remote[kRemoteMap[i]] = anyRemote = true;   // (seen at least once, however slow the game is)
++    if (SteadyMs() >= until) g_remoteUntil[i].compare_exchange_strong(until, 0);
++  }
++  if (!x11 && !anyRemote && !hadRemote) {
++    lastKeyPoll = now;
++    return changed;
++  }
++  hadRemote = anyRemote;
+   float dt = std::chrono::duration<float>(now - lastKeyPoll).count();
+   lastKeyPoll = now;
+   if (dt > 0.1f) dt = 0.1f;
+ 
+-  char km[32];
+-  g_x.QueryKeymap(g_x.dpy, km);
++  char km[32] = {};
++  if (x11) g_x.QueryKeymap(g_x.dpy, km);
+   static bool prev[kCount] = {};
+   bool cur[kCount];
+-  for (int i = 0; i < kCount; ++i) cur[i] = Down(km, i);
++  for (int i = 0; i < kCount; ++i) cur[i] = (x11 && Down(km, i)) || remote[i];
++  if (anyRemote) cur[kCtrlL] = cur[kShiftL] = true;
+   bool mod = (cur[kCtrlL] || cur[kCtrlR]) && (cur[kShiftL] || cur[kShiftR]);
+   auto pressed = [&](int k) { return mod && cur[k] && !prev[k]; };
+   float rate = 1.0f + 1.2f * dt;  // ~ x2.2 per second while held
+diff -ru a/src/config.h b/src/config.h
+--- a/src/config.h	2026-12-22 08:01:54.414665722 +0100
++++ b/src/config.h	2026-12-22 17:55:12.467794369 +0100
+@@ -29,6 +29,7 @@
+   bool autoSwitch = false;     // replay -> alternate automatically when the game reads back every frame
+                                // (off by default: replay only when the profile asks for it, and then it stays)
+   float zoom = 1.0f;           // 1 = whole game image in each eye; >1 zoom in
++  bool hideEdges = true;       // iphone3d, hide_edges: crop the strip at the sides that the game leaves empty
+   int crop = 0;                // 0 off, -1 auto, 1 center 16:9, 2 always detect black bars
+   // ---- SBS output
+   int output = kOutAuto;       // auto: full SBS on 32:9 displays (glasses), half SBS on the rest (3D TVs)
+@@ -92,6 +93,9 @@
+ };
+ 
+ Config& Cfg();
++// iphone3d: the game drops the objects outside its own camera, and each eye looks separation NDC units
++// further out: up to that much is empty at the sides. The zoom that leaves it just out of the picture.
++float ZoomNow();
+ // replay mode that switches to hybrid mode for a while when many frames cannot be replayed
+ // (replay_fallback = hybrid): the depth machinery is ready, but only runs while in hybrid
+ // (replay_fallback = hud: what hybrid needs is kept, HUD separation included, but the game never
+@@ -117,6 +121,7 @@
+ bool TakeDumpRequest(uint64_t frame);
+ // Ctrl+Shift+F12: start / stop recording. Returns true once per key press.
+ bool TakeRecordToggle();
++void RemoteKey(uint32_t key, uint32_t holdMs);  // iphone3d: a key pressed on the iPhone (any thread)
+ bool TakeStreamToggle();  // Ctrl+Shift+B: start / stop the live stream (any thread)
+ std::string DumpDir();
+ 
+diff -ru a/src/layer.cpp b/src/layer.cpp
+--- a/src/layer.cpp	2026-12-22 08:01:54.414396929 +0100
++++ b/src/layer.cpp	2026-12-22 17:55:12.469954077 +0100
+@@ -56,7 +56,7 @@
+ #include "depth3d_spv.h"
+ #include "gamestream_protocol.h"  // live streaming through gamestreamd (stream.inc)
+ 
+-#define LAYER_NAME "VK_LAYER_STEREO3D_sbs"
++#define LAYER_NAME "VK_LAYER_IPHONE3D_stereo"
+ #define EXPORT extern "C" __attribute__((visibility("default")))
+ 
+ using namespace stereo3d;
+@@ -275,6 +275,7 @@
+   bool recordResume = false;            // a recording was running on a destroyed swapchain
+   // live streaming through gamestreamd (stream.inc): exportable memory (VK_KHR_external_memory_fd)
+   struct Streamer* stream = nullptr;
++  struct Streamer* phone = nullptr;  // iphone3d: a second, independent stream for the iPhone (iphone3dstreamd)
+   bool streamOk = false, streamDedicated = false, streamHasUuid = false;
+   uint8_t streamUuid[16] = {};
+   PFN_vkGetMemoryFdKHR getMemoryFd = nullptr;
+@@ -3431,7 +3432,7 @@
+   for (const char* e : exts) wantSwapchain |= !strcmp(e, "VK_KHR_swapchain");
+   // live streaming: the stereo pairs go to gamestreamd in exportable VRAM buffers
+   bool streamExt = false, streamDedicated = false;
+-  if (wantSwapchain && Cfg().stream && !Cfg().passthrough && api >= VK_API_VERSION_1_1) {
++  if (wantSwapchain && !Cfg().passthrough && api >= VK_API_VERSION_1_1) {
+     auto gebp = (PFN_vkGetPhysicalDeviceExternalBufferProperties)inst->gipa(
+         inst->instance, "vkGetPhysicalDeviceExternalBufferProperties");
+     uint32_t n = 0;
+@@ -5164,8 +5165,8 @@
+ // larger values zoom in around the centre until the eye is filled.
+ void ComputeRects(Swapchain* sc) {
+   const double ew = sc->eext.width, eh = sc->eext.height, A = ew / eh;
+-  double zoom = std::clamp(double(Cfg().zoom), 0.5, 4.0);
+-  sc->lastZoom = Cfg().zoom;
++  double zoom = std::clamp(double(ZoomNow()), 0.5, 4.0);
++  sc->lastZoom = ZoomNow();
+   double cx0 = sc->cx0, cy0 = sc->cy0, cx1 = sc->cx1, cy1 = sc->cy1;
+   double cw = cx1 - cx0, ch = cy1 - cy0;
+   if (cw < 16 || ch < 16) return;
+@@ -5230,7 +5231,7 @@
+     sc->cx0 = nx0; sc->cx1 = nx1; sc->cy0 = ny0; sc->cy1 = ny1;
+     ComputeRects(sc);
+     Log(1, "game content %dx%d at (%d,%d) of %dx%d -> shown %ux%u in each eye (zoom %.2f, Ctrl+Shift+PgUp/PgDn)",
+-        nx1 - nx0, ny1 - ny0, nx0, ny0, W, H, sc->dstExt.width, sc->dstExt.height, Cfg().zoom);
++        nx1 - nx0, ny1 - ny0, nx0, ny0, W, H, sc->dstExt.width, sc->dstExt.height, ZoomNow());
+   }
+ }
+ 
+@@ -6738,7 +6739,7 @@
+     slot = AcquireWriteSlot(dd, sc);
+     both = true;
+   }
+-  if (Cfg().zoom != sc->lastZoom) ComputeRects(sc);
++  if (ZoomNow() != sc->lastZoom) ComputeRects(sc);
+   Capture cap;
+   if ((right || stereoInput) && BeginCapture(dd, sc, cap, frame) && g_secFrames.load()) {
+     g_secTrace0 = int64_t(NowNs());
+@@ -7202,7 +7203,7 @@
+     std::lock_guard<std::mutex> l(sc->pm);
+     sc->writing = slot;
+   }
+-  if (Cfg().zoom != sc->lastZoom) ComputeRects(sc);
++  if (ZoomNow() != sc->lastZoom) ComputeRects(sc);
+   const bool synth = EnsureSynth(dd, sc);
+   Capture cap;
+   if (dd->traceFrames.load() > 0) {
+@@ -7405,7 +7406,7 @@
+   dd->d.WaitForFences(dd->device, 1, &vi.fence, VK_TRUE, UINT64_MAX);
+   dd->d.ResetFences(dd->device, 1, &vi.fence);
+   dd->stage = "present(replay): recording";
+-  if (Cfg().zoom != sc->lastZoom) ComputeRects(sc);
++  if (ZoomNow() != sc->lastZoom) ComputeRects(sc);
+   Capture cap;
+   if (dd->traceFrames.load() > 0) {
+     if (--dd->traceFrames == 0) Log(1, "---- end of the pass trace");
+diff -ru a/src/stream.inc b/src/stream.inc
+--- a/src/stream.inc	2026-12-22 08:01:54.414288442 +0100
++++ b/src/stream.inc	2026-12-22 17:55:12.467108345 +0100
+@@ -30,6 +30,8 @@
+ 
+ struct Streamer {
+   DeviceData* dd = nullptr;
++  bool phone = false;  // iphone3d: this one talks to iphone3dstreamd (the iPhone), not to gamestreamd
++  const char* Who() const { return phone ? "iPhone stream" : "live streaming"; }
+   std::thread io, waiter;
+   std::atomic<bool> quit{false};
+ 
+@@ -95,8 +97,9 @@
+   if (fd < 0) return false;
+   sockaddr_un a{};
+   a.sun_family = AF_UNIX;
+-  size_t n = strlen(GS_SOCKET_NAME);
+-  memcpy(a.sun_path + 1, GS_SOCKET_NAME, n);  // abstract namespace
++  const char* name = s->phone ? "iphone3d-capture-v1" : GS_SOCKET_NAME;
++  size_t n = strlen(name);
++  memcpy(a.sun_path + 1, name, n);  // abstract namespace
+   if (connect(fd, (sockaddr*)&a, socklen_t(offsetof(sockaddr_un, sun_path) + 1 + n)) != 0) {
+     close(fd);
+     return false;
+@@ -113,7 +116,8 @@
+   snprintf(h.exe, sizeof h.exe, "%s (3D)", GameName().c_str());
+   StreamSend(s, &h, sizeof h);
+   s->connected = true;
+-  Log(1, "live streaming: connected to gamestreamd (Ctrl+Shift+B or 'gamestreamd toggle' starts / stops)");
++  if (s->phone) Log(1, "iPhone stream: connected to iphone3dstreamd");
++  else Log(1, "live streaming: connected to gamestreamd (Ctrl+Shift+B or 'gamestreamd toggle' starts / stops)");
+   return true;
+ }
+ 
+@@ -162,11 +166,15 @@
+     s->reqFps = st.fps ? st.fps : 60;
+     ++s->session;
+     s->want = true;
+-    Log(1, "live streaming: start (%s %s @ %u fps)", sizes.c_str(), Cfg().streamFull ? "full SBS" : "half SBS",
++    Log(1, "%s: start (%s %s @ %u fps)", s->Who(), sizes.c_str(), Cfg().streamFull ? "full SBS" : "half SBS",
+         s->reqFps.load());
++  } else if (type == 100 && s->phone && n >= 12) {  // iphone3d: a 3D hotkey pressed on the iPhone
++    uint32_t k[3];
++    memcpy(k, buf, sizeof k);
++    RemoteKey(k[1], k[2]);
+   } else if (type == GS_STOP) {
+     s->want = false;
+-    Log(1, "live streaming: stop");
++    Log(1, "%s: stop", s->Who());
+   } else if (type == GS_RELEASE && n >= ssize_t(sizeof(GsRelease))) {
+     GsRelease r;
+     memcpy(&r, buf, sizeof r);
+@@ -182,7 +190,7 @@
+   RegisterLayerThread();
+   uint64_t lastTry = 0;
+   while (!s->quit) {
+-    if (TakeStreamToggle()) {
++    if (!s->phone && TakeStreamToggle()) {
+       GsSimple t{GS_TOGGLE};
+       if (!StreamSend(s, &t, sizeof t))
+         Log(0, "live streaming: gamestreamd is not running (start it: systemctl --user start gamestreamd)");
+@@ -208,7 +216,7 @@
+         ssize_t n = recv(fd, buf, sizeof buf, 0);
+         if (n <= 0) {
+           StreamDisconnect(s);
+-          Log(1, "live streaming: gamestreamd closed the connection");
++          Log(1, "%s: the server closed the connection", s->Who());
+           continue;
+         }
+         StreamHandle(s, buf, n);
+@@ -287,7 +295,7 @@
+     if (s->slots[i].state.load() == kStreamGpu) return false;
+   std::lock_guard<std::mutex> l(s->resM);
+   if (s->valid && s->sent)
+-    Log(1, "live streaming: %llu pairs sent, %llu skipped (the encoder was behind)", (unsigned long long)s->sent,
++    Log(1, "%s: %llu pairs sent, %llu skipped (the encoder was behind)", s->Who(), (unsigned long long)s->sent,
+         (unsigned long long)s->dropped);
+   StreamDestroyLocked(s);
+   s->sent = s->dropped = 0;
+@@ -416,7 +424,7 @@
+     t.stereo = Cfg().streamFull ? 2 : 1;  // la cámara de gamestreamd se pone en los dos ojos
+     for (uint32_t k = 0; k < s->nstreams; ++k) t.stream_stereo[k] = ((s->fullMask >> k) & 1) ? 2 : 1;
+     ok = StreamSend(s, &t, sizeof t, fds.data(), int(fds.size()));
+-    if (!ok) Log(0, "live streaming: could not hand the buffers to gamestreamd");
++    if (!ok) Log(0, "%s: could not hand the buffers to the server", s->Who());
+   }
+   for (int fd : fds) close(fd);
+   if (!ok) {
+@@ -427,15 +435,14 @@
+   s->resSession = s->session;
+   s->nextDue = 0;
+   for (uint32_t k = 0; k < s->nstreams; ++k)
+-    Log(1, "live streaming: %ux%u side by side (%s), each eye %ux%u, %u fps", s->outW[k], s->outH[k],
++    Log(1, "%s: %ux%u side by side (%s), each eye %ux%u, %u fps", s->Who(), s->outW[k], s->outH[k],
+         ((s->fullMask >> k) & 1) ? "full SBS" : "half SBS", s->outW[k] / 2, s->outH[k], s->fps);
+   return true;
+ }
+ 
+ // A stereo pair is complete in sc->slots[slot] (both eyes, GENERAL layout), submitted to q:
+ // put it side by side into a free buffer for the encoder, right after it in the same queue.
+-void StreamPair(DeviceData* dd, Swapchain* sc, VkQueue q, int slot) {
+-  Streamer* s = dd->stream;
++static void StreamPairTo(Streamer* s, DeviceData* dd, Swapchain* sc, VkQueue q, int slot) {
+   if (!s || slot < 0) return;
+   if (!s->want) {
+     if (s->valid) StreamTryDestroy(s);
+@@ -450,7 +457,10 @@
+   }
+   // only the stream's frame rate
+   const uint64_t now = StreamNowNs(), interval = 1000000000ull / (s->fps ? s->fps : 60);
+-  if (s->nextDue && now + interval / 4 < s->nextDue) return;
++  // (the iPhone: up to 3/4 early is fine. A game at 60 fps does not present evenly, and a pair a few
++  // milliseconds early was thrown away: a visible jump. The average still is the stream's rate)
++  const uint64_t early = s->phone ? interval * 3 / 4 : interval / 4;
++  if (s->nextDue && now + early < s->nextDue) return;
+   int free = -1;
+   for (uint32_t i = 0; i < s->nslots; ++i)
+     if (s->slots[i].state.load() == kStreamFree) {
+@@ -514,17 +524,30 @@
+   s->fcv.notify_one();
+ }
+ 
+-void StartStreamer(DeviceData* dd) {
+-  if (dd->stream || !dd->streamOk) return;
++// both at once: the iPhone (full SBS, high quality) and gamestreamd (live / recording), each at its own
++// size, frame rate and bitrate
++void StreamPair(DeviceData* dd, Swapchain* sc, VkQueue q, int slot) {
++  StreamPairTo(dd->phone, dd, sc, q, slot);
++  StreamPairTo(dd->stream, dd, sc, q, slot);
++}
++
++static void StartOne(DeviceData* dd, Streamer*& where, bool phone) {
++  if (where || !dd->streamOk) return;
+   auto* s = new Streamer();
+   s->dd = dd;
+-  dd->stream = s;
++  s->phone = phone;
++  where = s;
+   s->io = std::thread(StreamIoLoop, s);
+   s->waiter = std::thread(StreamWaitLoop, s);
+ }
+ 
+-void StopStreamer(DeviceData* dd) {
+-  Streamer* s = dd->stream;
++void StartStreamer(DeviceData* dd) {
++  StartOne(dd, dd->phone, true);
++  if (Cfg().stream) StartOne(dd, dd->stream, false);
++}
++
++static void StopOne(DeviceData* dd, Streamer*& where) {
++  Streamer* s = where;
+   if (!s) return;
+   dd->d.DeviceWaitIdle(dd->device);
+   s->quit = true;
+@@ -540,6 +563,11 @@
+     if (s->sock >= 0) close(s->sock);
+     s->sock = -1;
+   }
+-  dd->stream = nullptr;
++  where = nullptr;
+   delete s;
+ }
++
++void StopStreamer(DeviceData* dd) {
++  StopOne(dd, dd->phone);
++  StopOne(dd, dd->stream);
++}

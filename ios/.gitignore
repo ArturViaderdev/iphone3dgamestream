@@ -1,0 +1,6 @@
+Juegos3D.xcodeproj/
+Juegos3D/Info.plist
+build/
+Payload/
+build.log
+.mac.local
